@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Any Download Manager Integration",
+  "version": "0.1.0",
+  "description": "Send links to Any Download Manager and auto-open the Add window.",
+  "permissions": ["downloads", "contextMenus", "storage", "tabs", "webRequest"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "ADM: Auto-capture off"
+  }
+}
