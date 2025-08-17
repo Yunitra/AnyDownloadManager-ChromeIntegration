@@ -3,7 +3,7 @@
   "name": "Any Download Manager Integration",
   "version": "0.1.0",
   "description": "Send links to Any Download Manager and auto-open the Add window.",
-  "permissions": ["downloads", "contextMenus", "storage", "tabs", "webRequest"],
+  "permissions": ["downloads", "contextMenus", "storage", "tabs"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"

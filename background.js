@@ -31,73 +31,61 @@ async function updateAction() {
   await chrome.action.setTitle({ title: on ? 'ADM: Auto-capture ON' : 'ADM: Auto-capture OFF' });
 }
 
-// Local HTTP bridge settings
-const BRIDGE_ORIGIN = 'http://127.0.0.1:21234';
-const BRIDGE_PATH = '/add?url=';
-const REDIRECT_TTL_MS = 7000; // consider redirects seen in last 7s
-
-// Track recent redirect targets (per tab) with TTL to resolve real file URLs
-const recentRedirectByTab = new Map(); // tabId -> { url, at }
-
-function trackRedirect(tabId, url) {
-  if (!url) return;
-  const at = Date.now();
-  if (Number.isInteger(tabId) && tabId >= 0) {
-    recentRedirectByTab.set(tabId, { url, at });
-  }
-}
-
-try {
-  chrome.webRequest.onBeforeRedirect.addListener(
-    (details) => {
-      trackRedirect(details.tabId, details.redirectUrl);
-    },
-    { urls: ['<all_urls>'] },
-    []
-  );
-} catch (e) {
-  console.warn('webRequest redirect tracking unavailable', e);
-}
-
-async function sendToBridge(link) {
+async function resolveFinalUrl(link) {
+  // Try HEAD first; if not allowed, fall back to GET with Range 0-0 to minimize data
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1200);
+  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    await fetch(`${BRIDGE_ORIGIN}${BRIDGE_PATH}${encodeURIComponent(link)}`, {
-      method: 'GET',
-      mode: 'no-cors',
+    const r = await fetch(link, {
+      method: 'HEAD',
+      redirect: 'follow',
+      credentials: 'include',
       cache: 'no-store',
       signal: controller.signal,
     });
-    clearTimeout(timer);
-    return true;
-  } catch {
-    clearTimeout(timer);
-    return false;
-  }
+    clearTimeout(timeout);
+    if (r && r.url) return r.url;
+  } catch {}
+  // Fallback: GET 1 byte
+  try {
+    const controller2 = new AbortController();
+    const timeout2 = setTimeout(() => controller2.abort(), 12000);
+    const r2 = await fetch(link, {
+      method: 'GET',
+      headers: { 'Range': 'bytes=0-0' },
+      redirect: 'follow',
+      credentials: 'include',
+      cache: 'no-store',
+      signal: controller2.signal,
+    });
+    clearTimeout(timeout2);
+    if (r2 && r2.url) return r2.url;
+  } catch {}
+  return link;
 }
 
-async function openAdm(link, contextTabId) {
-  let candidate = link;
-  // Prefer a very recent redirect for the same tab
-  if (Number.isInteger(contextTabId)) {
-    const entry = recentRedirectByTab.get(contextTabId);
-    if (entry && Date.now() - entry.at <= REDIRECT_TTL_MS) {
-      candidate = entry.url;
-    }
-  }
+async function sendToApp(link) {
+  const finalUrl = await resolveFinalUrl(link);
+  // Prefer localhost bridge (no Chrome prompt). Fallback to custom scheme.
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch('http://127.0.0.1:47891/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: finalUrl }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    if (res && res.ok) return;
+  } catch {}
 
-  // First try the localhost bridge (no blank tab, no prompt)
-  const ok = await sendToBridge(candidate);
-  if (ok) return;
-
-  // Fallback to deep link (may show external protocol prompt)
-  const url = admUrlFor(candidate);
+  const url = admUrlFor(finalUrl);
   if (!url) return;
   try {
     await chrome.tabs.create({ url, active: false });
   } catch (e) {
-    console.warn('Failed to open ADM deep link', e);
+    console.warn('Failed to signal ADM (both bridge and scheme)', e);
   }
 }
 
@@ -117,7 +105,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === 'adm-send-link' && info.linkUrl) {
-    await openAdm(info.linkUrl, tab?.id);
+    await sendToApp(info.linkUrl);
   } else if (info.menuItemId === 'adm-toggle-auto') {
     await setAutoCapture(!(await getAutoCapture()));
   }
@@ -141,9 +129,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
 
     // Cancel browser download and forward
     await chrome.downloads.cancel(item.id);
-    // Try to use the tab that initiated the download
-    const tabId = typeof item.tabId === 'number' ? item.tabId : undefined;
-    await openAdm(url, tabId);
+    await sendToApp(url);
   } catch (e) {
     console.warn('ADM auto-capture failed', e);
   }
